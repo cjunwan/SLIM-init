@@ -1,0 +1,25 @@
+# SLIM-init headless EuRoC demo (OSRR replication), layered on the upstream development image.
+#
+# 1) Upstream image (docker/Dockerfile, untouched; Ubuntu 22.04 + Ceres 2.0 + OpenCV 4.12 w/ contrib).
+#    The legacy builder + --cpuset-cpus caps the OpenCV build ($(nproc)) at 3 cores:
+#      DOCKER_BUILDKIT=0 docker build --cpuset-cpus 0-2 -t osrr/cjunwan__slim-init:base -f docker/Dockerfile docker
+# 2) This image (builds run_euroc from the repo, adds the demo scripts):
+#      docker build --progress=plain -t osrr/cjunwan__slim-init:demo -f docker/Dockerfile.demo .
+# 3) Data: EuRoC ASL sequences under <datasets>/EuRoC/<SEQ>/mav0 (docker/demo/fetch_euroc.sh fetches V1_01_easy + V1_02_medium)
+# 4) Run (CPU only, headless; every sequence x {slim, point-only} runs as a separate process, JOBS at a time):
+#      docker run --rm --name osrr_sliminit -v <datasets>:/datasets:ro -v <out>:/out \
+#          [-e SEQS="V1_01_easy V1_02_medium"] [-e MODES="slim point"] [-e JOBS=3] [-e ACC_CHECK=0] osrr/cjunwan__slim-init:demo
+#    Prints per-sequence success rate, scale/pose/gravity/velocity RMSE, gyro-bias error and solve time,
+#    and "[demo] RESULT: PASS|FAIL".
+ARG BASE=osrr/cjunwan__slim-init:base
+FROM ${BASE}
+RUN apt-get update && apt-get install -y --no-install-recommends python3 && rm -rf /var/lib/apt/lists/*
+COPY . /workspace/slim-init
+WORKDIR /workspace/slim-init
+# Only change to the code: time the initialization solve (pDrtVioInit->process()) in the driver,
+# which the paper reports (Fig. 5) but the released driver does not print. Applied to the image copy only.
+RUN sed -i 's|^\(\s*\)bool process_result = pDrtVioInit->process();|\1ticToc t_osrr_solve;\n\1bool process_result = pDrtVioInit->process();\n\1std::cout << "[timing] solve_ms=" << t_osrr_solve.toc() << " ok=" << process_result << std::endl;|' app/main.cpp \
+    && grep -n "osrr_solve" app/main.cpp \
+    && rm -rf build result && mkdir build && cd build && cmake .. -DCMAKE_BUILD_TYPE=Release && make -j3 \
+    && ls -la run_euroc
+CMD ["bash", "/workspace/slim-init/docker/demo/run_demo.sh"]
